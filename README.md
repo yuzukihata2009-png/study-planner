@@ -75,29 +75,34 @@ const ymd=d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+Stri
 const pd=s=>{const[a,b,c]=s.split('-').map(Number);return new Date(a,b-1,c)};
 const TODAY=ymd(new Date());
 const KEY='studyplanner_v1';
-let S={mats:[],exams:[],skips:{},done:{},adj:{},memos:{},lows:['机に座って教材を開くだけ','1問だけ解く','暗記カードを5枚見る'],cel:{lvl:1,msg:'よくやった！'},cd:'',env:'out',lite:false};
+let S={mats:[],exams:[],skips:{},done:{},adj:{},memos:{},lows:['机に座って教材を開くだけ','1問だけ解く','暗記カードを5枚見る'],cel:{lvl:1,msg:'よくやった！'},cd:'',goals:[],env:'out',lite:false};
 try{const r=localStorage.getItem(KEY);if(r)S=Object.assign(S,JSON.parse(r))}catch(e){}
 const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}};
 let tab=0,filter='全て',selDate=TODAY,calMonth=new Date(),editM=null,editE=null,schedStart='18:00',imgFilter='全て';
 const uid=()=>Math.random().toString(36).slice(2,9);
 
 /* ---- calc ---- */
-function targetOf(m){const e=S.exams.find(x=>x.id===m.exam)||S.exams.slice().sort((a,b)=>(b.pri?1:0)-(a.pri?1:0))[0];return e?(e.goal||e.date):null}
+function targetOf(m){if((m.exam||'').startsWith('g:')){const g=(S.goals||[]).find(x=>'g:'+x.id===m.exam);if(g&&g.date)return g.date}const e=S.exams.find(x=>x.id===m.exam)||S.exams.slice().sort((a,b)=>(b.pri?1:0)-(a.pri?1:0))[0];return e?(e.goal||e.date):null}
 function workdays(from,to){let n=0;const end=pd(to);for(let d=pd(from);d<=end;d.setDate(d.getDate()+1)){if(!S.skips[ymd(d)])n++}return n}
 function startState(m){const dn=(S.done[TODAY]||{})[m.id];return dn?dn.prev:{r:m.r,p:m.p}}
 function plan(m){
-  const st=startState(m),T=+m.total||1,R=+m.rounds||1;
-  const remain=Math.max(0,R*T-((st.r-1)*T+st.p));
-  const t=targetOf(m);let days=t?workdays(TODAY,t):0;
-  const skipToday=!!S.skips[TODAY];
+  const st=startState(m),T=+m.total||1,R=+m.rounds||1,inf=!!m.inf,fx=inf||+m.daily>0;
+  const remain=inf?Infinity:Math.max(0,R*T-((st.r-1)*T+st.p));
+  const t=inf?null:targetOf(m);const days=t?workdays(TODAY,t):0;
   let base;
-  if(!t)base=Math.ceil(remain/30);else if(days<1)base=remain;else base=Math.ceil(remain/days);
-  if(skipToday)base=0;
+  if(fx)base=Math.max(1,+m.daily||1);
+  else if(!t)base=Math.ceil(remain/30);else if(days<1)base=remain;else base=Math.ceil(remain/days);
+  if(S.skips[TODAY])base=0;
+  const est=(fx&&!inf&&remain>0)?Math.ceil(remain/Math.max(1,+m.daily)):0;
+  const late=!!(est&&t&&est>days);
   const adj=((S.adj[TODAY]||{})[m.id])||0;
   let q=Math.max(0,base+adj);q=Math.min(q,remain);
   const from=st.p+1,to=Math.min(T,st.p+q);
-  return{remain,days,base,q,adj,st,from,to,over:st.p+q>T,fin:remain===0,noTarget:!t};
+  return{remain,days,base,q,adj,st,from,to,inf,fx,est,late,over:st.p+q>T,fin:!inf&&remain===0,noTarget:!t};
 }
+function infoText(m,pl){const u=esc(m.unit||'');let s=pl.inf?'周回数上限なし':`残り${pl.remain}${u}`;
+  if(pl.fx)s+=` ・ 1日${pl.base}${u}固定`+(pl.est?`（約${pl.est}日分${pl.late?'・目標日に間に合いません':''}）`:'');
+  else s+=pl.noTarget?' ・ 目標日未登録':` ・ 稼働日${pl.days}日`;return s}
 function rangeText(m,pl){if(pl.fin)return'完了済み';if(pl.q===0)return'今日はお休み';return`第${pl.st.r}周 ${pl.from}〜${pl.to}${m.unit||''}（${pl.q}${m.unit||''}）`}
 
 /* ---- celebrate ---- */
@@ -107,8 +112,8 @@ function celebrate(){const l=+S.cel.lvl;if(l===0)return;toast(S.cel.msg||'完了
 /* ---- actions ---- */
 function toggle(id,on){
   const m=S.mats.find(x=>x.id===id);S.done[TODAY]=S.done[TODAY]||{};
-  if(on){const pl=plan(m);const prev={r:m.r,p:m.p};const T=+m.total||1;let p=m.p+pl.q,r=m.r;while(p>=T&&r<=m.rounds){p-=T;r++}
-    if(r>m.rounds){r=m.rounds;p=T}
+  if(on){const pl=plan(m);const prev={r:m.r,p:m.p};const T=+m.total||1;let p=m.p+pl.q,r=m.r;while(p>=T&&(m.inf||r<=m.rounds)){p-=T;r++}
+    if(!m.inf&&r>m.rounds){r=m.rounds;p=T}
     m.r=r;m.p=p;S.done[TODAY][id]={prev,amt:pl.q};celebrate()}
   else{const d=S.done[TODAY][id];if(d){m.r=d.prev.r;m.p=d.prev.p;delete S.done[TODAY][id]}}
   save();render()}
@@ -127,7 +132,7 @@ function taskHTML(m,showAdj=true){
   return`<div class="card task ${dn?'done':''}"><input type="checkbox" aria-label="完了" ${dn?'checked':''} ${pl.fin&&!dn?'disabled':''} onchange="toggle('${m.id}',this.checked)">
   <div class="grow"><div class="nm">${esc(m.name)} <span class="badge b-${m.type}">${m.type}</span></div>
   <div>${dn?`第${pl.st.r}周 ${pl.st.p+1}〜 を${d.amt}${esc(m.unit||'')}完了`:rangeText(m,pl)}</div>
-  <div class="mu">約${m.min||'?'}分／回 ・ 残り${pl.remain}${esc(m.unit||'')}${pl.noTarget?' ・ 受験日未登録':` ・ 稼働日${pl.days}日`}${pl.over?' ・ 周末まで':''}</div>
+  <div class="mu">約${m.min||'?'}分／回 ・ ${infoText(m,pl)}</div>
   ${showAdj&&!dn&&!pl.fin?`<div class="row" style="margin-top:4px"><span class="mu">ノルマ調整</span><button class="sm" onclick="adjust('${m.id}',-1)" aria-label="減らす">−</button><b>${pl.q}</b><button class="sm" onclick="adjust('${m.id}',1)" aria-label="増やす">＋</button>${pl.adj?`<span class="mu">(基準${pl.base}${pl.adj>0?'+':''}${pl.adj})</span>`:''}</div>`:''}</div></div>`}
 
 function viewToday(){
@@ -158,19 +163,20 @@ function sched(all){let [hh,mm]=schedStart.split(':').map(Number);let t=hh*60+mm
     const pl=plan(m);if((S.done[TODAY]||{})[m.id]||pl.q===0)return;const d=+m.min||0;out+=`<div>${f(t)}–${f(t+d)}　${esc(m.name)}</div>`;t+=d});
   return out||'<span class="mu">予定なし</span>'}
 
+function marks(k){return[...S.exams.filter(e=>e.date===k||e.goal===k).map(e=>({n:e.name,t:e.date===k?'受験日':'目標日'})),...(S.goals||[]).filter(g=>g.date===k).map(g=>({n:g.name,t:'目標日'}))]}
 function viewCal(){
   const y=calMonth.getFullYear(),mo=calMonth.getMonth(),first=new Date(y,mo,1),last=new Date(y,mo+1,0);
   let h=`<div class="row"><button onclick="calMonth=new Date(${y},${mo-1},1);render()">前月</button><b class="grow" style="text-align:center">${y}年${mo+1}月</b><button onclick="calMonth=new Date(${y},${mo+1},1);render()">翌月</button></div><div class="cal" style="margin-top:8px">`;
   '日月火水木金土'.split('').forEach(w=>h+=`<div class="h">${w}</div>`);
   for(let i=0;i<first.getDay();i++)h+='<div></div>';
   for(let d=1;d<=last.getDate();d++){const k=ymd(new Date(y,mo,d));const dn=Object.keys(S.done[k]||{}).length;
-    const ex=S.exams.filter(e=>e.date===k||e.goal===k);
-    h+=`<button class="${S.skips[k]?'sk':''} ${k===TODAY?'td':''} ${k===selDate?'sel':''} ${ex.length?'ex':''}" onclick="selDate='${k}';render()">${d}${S.skips[k]?'<span class="tag">スキップ</span>':''}${ex.map(e=>`<span class="tag">${e.date===k?'受験':'目標'}</span>`).join('')}${dn?`<span class="tag">済${dn}</span>`:''}</button>`}
+    const ex=marks(k);
+    h+=`<button class="${S.skips[k]?'sk':''} ${k===TODAY?'td':''} ${k===selDate?'sel':''} ${ex.length?'ex':''}" onclick="selDate='${k}';render()">${d}${S.skips[k]?'<span class="tag">スキップ</span>':''}${ex.map(e=>`<span class="tag">${e.t.slice(0,2)}</span>`).join('')}${dn?`<span class="tag">済${dn}</span>`:''}</button>`}
   h+='</div>';
-  const k=selDate,dd=S.done[k]||{},exs=S.exams.filter(e=>e.date===k||e.goal===k);
+  const k=selDate,dd=S.done[k]||{},exs=marks(k);
   h+=`<h2>${k}</h2><div class="card"><div class="row"><button class="${S.skips[k]?'pri':''}" onclick="toggleSkip('${k}')">${S.skips[k]?'スキップを解除':'この日をスキップ（試験・用事）'}</button></div>
   <div class="mu" style="margin-top:6px">スキップすると稼働日から除外され、残りの日にノルマが再配分されます。</div>
-  ${exs.map(e=>`<div>${esc(e.name)}（${e.date===k?'受験日':'目標日'}）</div>`).join('')}
+  ${exs.map(e=>`<div>${esc(e.n)}（${e.t}）</div>`).join('')}<div class="row" style="margin-top:8px"><input type="text" id="g_name" placeholder="目標名（例：英文法を終える）" style="flex:1"><button onclick="addGoal('${k}')">この日を目標日に登録</button></div>
   <h3 style="margin-top:10px">${k===TODAY?'今日の':'この日の'}完了</h3>${Object.keys(dd).length?Object.keys(dd).map(id=>{const m=S.mats.find(x=>x.id===id);return m?`<div>済 ${esc(m.name)} ${dd[id].amt}${esc(m.unit||'')}</div>`:''}).join(''):'<div class="mu">記録なし</div>'}
   ${k>=TODAY?`<h3 style="margin-top:10px">現在のペースの目安</h3>${S.mats.map(m=>{const pl=plan(m);return`<div class="mu">${esc(m.name)}：1日 約${pl.base}${esc(m.unit||'')}</div>`}).join('')||'<div class="mu">教材なし</div>'}`:''}
   <h3 style="margin-top:10px">メモ</h3><textarea data-d="${k}" oninput="memoSave(this)">${esc(S.memos[k]||'')}</textarea></div>`;
@@ -185,17 +191,20 @@ function viewMats(){
   <label class="grow">実施場所<select id="f_place">${['屋外','家','どっちでもOK'].map(t=>`<option ${m.place===t?'selected':''}>${t}</option>`).join('')}</select></label></div>
   <div class="row"><label class="grow">1周の総量<input type="number" id="f_total" min="1" value="${m.total}"></label><label class="grow">単位<input type="text" id="f_unit" value="${esc(m.unit)}"></label></div>
   <div class="row"><label class="grow">周回数<input type="number" id="f_rounds" min="1" value="${m.rounds}"></label><label class="grow">所要(分/回)<input type="number" id="f_min" min="0" value="${m.min}"></label></div>
+  <label class="row"><input type="checkbox" id="f_inf" ${m.inf?'checked':''} style="width:20px">周回数の上限なし（何周でも続ける）</label>
+  <label>1日の量（固定）<input type="number" id="f_daily" min="0" value="${m.daily||0}"></label>
+  <div class="mu">0なら目標日から自動で逆算します。数値を入れると、目標日までの日数に関係なくその量で進めます。上限なしの場合は1日の量が必要です（0なら1）。</div>
   <div class="row"><label class="grow">現在地：第<input type="number" id="f_r" min="1" value="${m.r}">周</label><label class="grow">終了済み<input type="number" id="f_p" min="0" value="${m.p}"></label></div>
-  <label>目標（受験日）<select id="f_exam"><option value="">優先の受験日</option>${S.exams.map(e=>`<option value="${e.id}" ${m.exam===e.id?'selected':''}>${esc(e.name)} ${e.goal||e.date}</option>`).join('')}</select></label>
+  <label>完了の目標日<select id="f_exam"><option value="">優先の受験日</option>${S.exams.map(e=>`<option value="${e.id}" ${m.exam===e.id?'selected':''}>${esc(e.name)} ${e.goal||e.date}</option>`).join('')}${(S.goals||[]).map(g=>`<option value="g:${g.id}" ${m.exam==='g:'+g.id?'selected':''}>${esc(g.name)} ${g.date}</option>`).join('')}</select></label>
   <label class="row"><input type="checkbox" id="f_first" ${m.first?'checked':''} style="width:20px">帰宅後ファースト・タスクにする（暗記系）</label>
   <div class="row" style="margin-top:8px"><button class="pri" onclick="saveMat('${m.id}',${m._new?1:0})">保存</button><button onclick="editM=null;render()">キャンセル</button></div></div>`}
   else h+=`<button class="pri" onclick="editM='new';render()">＋ 教材・タスクを登録</button>`;
   h+=S.mats.map(x=>{const pl=plan(x);return`<div class="card"><div class="nm">${esc(x.name)} <span class="badge b-${x.type}">${x.type}</span> <span class="badge">${x.place}</span>${x.first?' <span class="badge">帰宅後ファースト</span>':''}</div>
-  <div>現在地：第${x.r}周 ${x.p}/${x.total}${esc(x.unit)}（全${x.rounds}周）</div>
-  <div class="mu">目標 ${targetOf(x)||'未設定'} ・ 稼働日${pl.days}日 ・ 次から1日 ${pl.base}${esc(x.unit)}（${x.min}分）</div>
+  <div>現在地：第${x.r}周 ${x.p}/${x.total}${esc(x.unit)}（${x.inf?'周回数上限なし':'全'+x.rounds+'周'}）</div>
+  <div class="mu">${x.inf?'':'目標 '+(targetOf(x)||'未設定')+' ・ 稼働日'+pl.days+'日 ・ '}次から1日 ${pl.base}${esc(x.unit)}${pl.fx?'（固定）':''}（${x.min}分）</div>
   <div class="row" style="margin-top:6px"><button class="sm" onclick="editM='${x.id}';render()">編集</button><button class="sm del" onclick="delMat('${x.id}')">削除</button></div></div>`}).join('');
   return h}
-function saveMat(id,isNew){const g=i=>$('#'+i);const o={id,name:g('f_name').value.trim()||'無題',type:g('f_type').value,place:g('f_place').value,total:Math.max(1,+g('f_total').value||1),unit:g('f_unit').value,rounds:Math.max(1,+g('f_rounds').value||1),min:+g('f_min').value||0,r:Math.max(1,+g('f_r').value||1),p:Math.max(0,+g('f_p').value||0),exam:g('f_exam').value,first:g('f_first').checked};
+function saveMat(id,isNew){const g=i=>$('#'+i);const o={id,name:g('f_name').value.trim()||'無題',type:g('f_type').value,place:g('f_place').value,total:Math.max(1,+g('f_total').value||1),unit:g('f_unit').value,rounds:Math.max(1,+g('f_rounds').value||1),inf:g('f_inf').checked,daily:Math.max(0,+g('f_daily').value||0),min:+g('f_min').value||0,r:Math.max(1,+g('f_r').value||1),p:Math.max(0,+g('f_p').value||0),exam:g('f_exam').value,first:g('f_first').checked};
   if(isNew)S.mats.push(o);else Object.assign(S.mats.find(x=>x.id===id),o);editM=null;save();render()}
 function delMat(id){if(confirm('削除しますか？')){S.mats=S.mats.filter(x=>x.id!==id);save();render()}}
 
@@ -233,6 +242,7 @@ function viewMore(){
   else h+=`<button onclick="editE='new';render()">＋ 受験校を追加</button>`;
   h+=S.exams.slice().sort((a,b)=>a.date.localeCompare(b.date)).map(x=>`<div class="card"><b>${esc(x.name)}</b> ${x.pri?'<span class="badge" style="color:var(--ac2)">優先</span>':''}<div class="mu">受験日 ${x.date||'未設定'} ／ 目標日 ${x.goal||'なし'}</div><div class="row" style="margin-top:6px"><button class="sm" onclick="setPri('${x.id}')">優先にする</button><button class="sm" onclick="editE='${x.id}';render()">編集</button><button class="sm del" onclick="delExam('${x.id}')">削除</button></div></div>`).join('');
   /* low motivation */
+  h+=`<h2>教材の目標日</h2><div class="card"><div class="mu">教材の完了目標にする日付です（受験日以外も登録できます）。カレンダーの日付から登録することもできます。</div>${(S.goals||[]).map(g=>`<div class="row"><span class="grow">${esc(g.name)}　${g.date}</span><button class="sm del" onclick="delGoal('${g.id}')">削除</button></div>`).join('')}<div class="row" style="margin-top:8px"><input type="text" id="g2_name" placeholder="目標名" style="flex:1"><input type="date" id="g2_date" style="width:150px"><button onclick="addGoal2()">追加</button></div></div>`;
   h+=`<h2>やる気が出ない時にやること</h2><div class="card">${S.lows.map((l,i)=>`<div class="row"><span class="grow">・${esc(l)}</span><button class="sm del" onclick="S.lows.splice(${i},1);save();render()">×</button></div>`).join('')}
   <div class="row" style="margin-top:6px"><input type="text" id="low_in" class="grow" placeholder="低ハードルな行動を追加" style="flex:1"><button onclick="addLow()">追加</button></div>
   <button style="margin-top:8px" onclick="pickLow()">どれか1つ選んで</button></div>`;
@@ -240,6 +250,9 @@ function viewMore(){
   h+=`<h2>メモ一覧</h2>${Object.keys(S.memos).filter(k=>S.memos[k]).sort().reverse().map(k=>`<div class="card"><div class="mu">${k}</div>${esc(S.memos[k]).replace(/\n/g,'<br>')}</div>`).join('')||'<div class="mu">メモはまだありません。</div>'}`;
   return h}
 function saveExam(id,isNew){const o={id,name:$('#e_name').value.trim()||'無題',date:$('#e_date').value,goal:$('#e_goal').value};if(isNew){o.pri=!S.exams.length;S.exams.push(o)}else Object.assign(S.exams.find(x=>x.id===id),o);editE=null;save();render()}
+function addGoal(k){const n=($('#g_name').value||'').trim()||'目標';S.goals.push({id:uid(),name:n,date:k});save();render()}
+function addGoal2(){const d=$('#g2_date').value;if(!d)return toast('日付を入れてください');S.goals.push({id:uid(),name:($('#g2_name').value||'').trim()||'目標',date:d});save();render()}
+function delGoal(id){if(confirm('削除しますか？')){S.goals=S.goals.filter(g=>g.id!==id);S.mats.forEach(m=>{if(m.exam==='g:'+id)m.exam=''});save();render()}}
 function setPri(id){S.exams.forEach(e=>e.pri=e.id===id);save();render()}
 function delExam(id){if(confirm('削除しますか？')){S.exams=S.exams.filter(x=>x.id!==id);save();render()}}
 function addLow(){const v=$('#low_in').value.trim();if(v){S.lows.push(v);save();render()}}
@@ -249,7 +262,7 @@ function pickLow(){if(S.lows.length)toast(S.lows[Math.floor(Math.random()*S.lows
 function render(){
   const a=document.activeElement;if(a&&/INPUT|TEXTAREA|SELECT/.test(a.tagName)&&a.type!=='checkbox'&&a.type!=='file'&&tab!==0)return renderNow();
   renderNow()}
-function cdOpts(){const o=[];S.exams.forEach(e=>{if(e.goal)o.push({k:e.id+'|goal',l:e.name+'の目標日',d:e.goal});if(e.date)o.push({k:e.id+'|date',l:e.name+'の受験日',d:e.date})});return o}
+function cdOpts(){const o=[];S.exams.forEach(e=>{if(e.goal)o.push({k:e.id+'|goal',l:e.name+'の目標日',d:e.goal});if(e.date)o.push({k:e.id+'|date',l:e.name+'の受験日',d:e.date})});(S.goals||[]).forEach(g=>{if(g.date)o.push({k:'g:'+g.id,l:g.name,d:g.date})});return o}
 function cdHTML(){const o=cdOpts();
   if(!o.length)return`<span class="mu">その他タブの「受験日・受験校」に目標日を登録すると、ここにカウントダウンが出ます。</span>`;
   let c=o.find(x=>x.k===S.cd);
