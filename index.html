@@ -64,6 +64,15 @@ input[type=text],input[type=number],input[type=date],input[type=time],select{wid
 @media(prefers-reduced-motion:reduce){.pc{display:none}}
 #viewer{position:fixed;inset:0;background:#000e;z-index:30;display:none;overflow:auto;padding:12px;color:#fff}
 #viewer img{max-width:none;width:150%}
+.cf{position:fixed;top:-20px;z-index:19;pointer-events:none;border-radius:2px;animation:cfall var(--d,2.4s) linear forwards}
+@keyframes cfall{to{transform:translate(var(--sx,0),108vh) rotate(var(--r,720deg))}}
+.bs{position:fixed;top:42%;width:10px;height:10px;border-radius:50%;z-index:19;pointer-events:none;animation:burst 1.1s ease-out forwards}
+@keyframes burst{to{transform:translate(var(--x),var(--y)) scale(.3);opacity:0}}
+.fl{position:fixed;inset:0;background:var(--hi);z-index:18;pointer-events:none;animation:flash .6s ease-out forwards}
+@keyframes flash{0%{opacity:.75}100%{opacity:0}}
+#toast.big{font-size:26px;padding:18px 32px;animation:pop .55s ease-out}
+@keyframes pop{0%{transform:translateX(-50%) scale(.3)}60%{transform:translateX(-50%) scale(1.25)}100%{transform:translateX(-50%) scale(1)}}
+@media(prefers-reduced-motion:reduce){.cf,.bs,.fl{display:none}}
 </style></head><body>
 <div id="wrap"><div class="ttl"><div class="t mc">逆算スタディプランナー</div><div class="cd" id="cd"></div></div><div class="tabs" id="nav"></div><div class="pane" id="app"></div></div>
 <div id="toast"></div>
@@ -75,24 +84,29 @@ const ymd=d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+Stri
 const pd=s=>{const[a,b,c]=s.split('-').map(Number);return new Date(a,b-1,c)};
 const TODAY=ymd(new Date());
 const KEY='studyplanner_v1';
-let S={mats:[],exams:[],skips:{},done:{},adj:{},memos:{},lows:['机に座って教材を開くだけ','1問だけ解く','暗記カードを5枚見る'],cel:{lvl:1,msg:'よくやった！'},cd:'',goals:[],env:'out',lite:false};
+let S={mats:[],exams:[],skips:{},done:{},adj:{},memos:{},lows:['机に座って教材を開くだけ','1問だけ解く','暗記カードを5枚見る'],cel:{lvl:1,msg:'よくやった！'},cd:'',goals:[],temps:[],sets:[],env:'out',lite:false};
 try{const r=localStorage.getItem(KEY);if(r)S=Object.assign(S,JSON.parse(r))}catch(e){}
+if(!S.cel.msgs)S.cel.msgs=[S.cel.msg||'よくやった！','ナイス！','一歩前進！','積み重ねは裏切らない','いい調子！'];
 const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}};
 let tab=0,filter='全て',selDate=TODAY,calMonth=new Date(),editM=null,editE=null,schedStart='18:00',imgFilter='全て';
 const uid=()=>Math.random().toString(36).slice(2,9);
 
 /* ---- calc ---- */
 function targetOf(m){if((m.exam||'').startsWith('g:')){const g=(S.goals||[]).find(x=>'g:'+x.id===m.exam);if(g&&g.date)return g.date}const e=S.exams.find(x=>x.id===m.exam)||S.exams.slice().sort((a,b)=>(b.pri?1:0)-(a.pri?1:0))[0];return e?(e.goal||e.date):null}
-function workdays(from,to){let n=0;const end=pd(to);for(let d=pd(from);d<=end;d.setDate(d.getDate()+1)){if(!S.skips[ymd(d)])n++}return n}
+const dd=(a,b)=>Math.round((pd(b)-pd(a))/864e5);
+function isDue(m,k){const f=m.freq||'daily';if(f==='daily')return true;const n=dd(m.start||k,k);return n>=0&&n%(f==='weekly'?7:14)===0}
+function freqText(m){return m.freq==='weekly'?' ・ 週1回':m.freq==='biweekly'?' ・ 隔週':''}
+function workdays(from,to,m){let n=0;const end=pd(to);for(let d=pd(from);d<=end;d.setDate(d.getDate()+1)){const k=ymd(d);if(!S.skips[k]&&(!m||isDue(m,k)))n++}return n}
 function startState(m){const dn=(S.done[TODAY]||{})[m.id];return dn?dn.prev:{r:m.r,p:m.p}}
 function plan(m){
+  if(m.simple){const base=(S.skips[TODAY]||!isDue(m,TODAY))?0:Math.max(1,+m.daily||1);const adj=((S.adj[TODAY]||{})[m.id])||0;const q=Math.max(0,base+adj);return{simple:true,remain:Infinity,days:0,base,q,adj,st:{r:1,p:0},from:1,to:q,inf:true,fx:true,est:0,late:false,over:false,fin:false,noTarget:true}}
   const st=startState(m),T=+m.total||1,R=+m.rounds||1,inf=!!m.inf,fx=inf||+m.daily>0;
   const remain=inf?Infinity:Math.max(0,R*T-((st.r-1)*T+st.p));
-  const t=inf?null:targetOf(m);const days=t?workdays(TODAY,t):0;
+  const t=inf?null:targetOf(m);const days=t?workdays(TODAY,t,m):0;
   let base;
   if(fx)base=Math.max(1,+m.daily||1);
   else if(!t)base=Math.ceil(remain/30);else if(days<1)base=remain;else base=Math.ceil(remain/days);
-  if(S.skips[TODAY])base=0;
+  if(S.skips[TODAY]||!isDue(m,TODAY))base=0;
   const est=(fx&&!inf&&remain>0)?Math.ceil(remain/Math.max(1,+m.daily)):0;
   const late=!!(est&&t&&est>days);
   const adj=((S.adj[TODAY]||{})[m.id])||0;
@@ -100,22 +114,29 @@ function plan(m){
   const from=st.p+1,to=Math.min(T,st.p+q);
   return{remain,days,base,q,adj,st,from,to,inf,fx,est,late,over:st.p+q>T,fin:!inf&&remain===0,noTarget:!t};
 }
-function infoText(m,pl){const u=esc(m.unit||'');let s=pl.inf?'周回数上限なし':`残り${pl.remain}${u}`;
+function infoText(m,pl){const u=esc(m.unit||'');if(pl.simple)return`1日${pl.base}${u}のみ（一定量モード）${freqText(m)}`;let s=pl.inf?'周回数上限なし':`残り${pl.remain}${u}`;
   if(pl.fx)s+=` ・ 1日${pl.base}${u}固定`+(pl.est?`（約${pl.est}日分${pl.late?'・目標日に間に合いません':''}）`:'');
-  else s+=pl.noTarget?' ・ 目標日未登録':` ・ 稼働日${pl.days}日`;return s}
-function rangeText(m,pl){if(pl.fin)return'完了済み';if(pl.q===0)return'今日はお休み';return`第${pl.st.r}周 ${pl.from}〜${pl.to}${m.unit||''}（${pl.q}${m.unit||''}）`}
+  else s+=pl.noTarget?' ・ 目標日未登録':` ・ 稼働日${pl.days}日`;return s+freqText(m)}
+function rangeText(m,pl){if(pl.simple)return pl.q===0?'今日はお休み':`${pl.q}${m.unit||''}`;if(pl.fin)return'完了済み';if(pl.q===0)return'今日はお休み';return`第${pl.st.r}周 ${pl.from}〜${pl.to}${m.unit||''}（${pl.q}${m.unit||''}）`}
 
 /* ---- celebrate ---- */
-function toast(t){const e=$('#toast');e.textContent=t;e.classList.add('show');clearTimeout(toast.t);toast.t=setTimeout(()=>e.classList.remove('show'),1500)}
-function celebrate(){const l=+S.cel.lvl;if(l===0)return;toast(S.cel.msg||'完了！');if(l<1)return;const n=l===2?40:14,em=['★','◆','●','▲'];for(let i=0;i<n;i++){const s=document.createElement('span');s.className='pc';s.textContent=em[i%4];s.style.left=Math.random()*100+'vw';s.style.animationDelay=Math.random()*.4+'s';s.style.fontSize=(16+Math.random()*16)+'px';document.body.appendChild(s);setTimeout(()=>s.remove(),2200)}}
-
+function toast(t,big){const e=$('#toast');e.className='';void e.offsetWidth;e.textContent=t;e.className=big?'show big':'show';clearTimeout(toast.t);toast.t=setTimeout(()=>e.classList.remove('show'),big?2400:1500)}
+function celebrate(){const l=+S.cel.lvl;if(l===0)return;const ms=(S.cel.msgs&&S.cel.msgs.length)?S.cel.msgs:['完了！'];
+  toast(ms[Math.floor(Math.random()*ms.length)],l===2);
+  if(l===1){const em=['★','◆','●','▲'];for(let i=0;i<14;i++){const s=document.createElement('span');s.className='pc';s.textContent=em[i%4];s.style.left=Math.random()*100+'vw';s.style.animationDelay=Math.random()*.4+'s';s.style.fontSize=(16+Math.random()*16)+'px';document.body.appendChild(s);setTimeout(()=>s.remove(),2200)}return}
+  const add=(c,css)=>{const e=document.createElement('span');e.className=c;e.style.cssText=css;document.body.appendChild(e);setTimeout(()=>e.remove(),3800)};
+  const cols=['#e0a83a','#2f6b3a','#1f4d4a','#c8472b','#f2b861','#3a7bd5','#8a4ab0'];
+  for(let i=0;i<130;i++)add('cf',`left:${Math.random()*100}vw;background:${cols[i%7]};--d:${1.8+Math.random()*1.6}s;--sx:${((Math.random()-.5)*160)|0}px;--r:${(Math.random()*1080+360)|0}deg;animation-delay:${Math.random()*.9}s;width:${6+Math.random()*8}px;height:${8+Math.random()*12}px`);
+  for(let b=0;b<3;b++)for(let i=0;i<28;i++){const a=Math.random()*6.283,r=90+Math.random()*190;add('bs',`background:${cols[i%7]};--x:${(Math.cos(a)*r)|0}px;--y:${(Math.sin(a)*r)|0}px;animation-delay:${b*.35}s;left:${20+b*30}%`)}
+  add('fl','');try{navigator.vibrate&&navigator.vibrate([70,40,70,40,140])}catch(e){}}
+function addCm(){const v=$('#cm_in').value.trim();if(v){S.cel.msgs.push(v);save();render()}}
 /* ---- actions ---- */
 function toggle(id,on){
   const m=S.mats.find(x=>x.id===id);S.done[TODAY]=S.done[TODAY]||{};
-  if(on){const pl=plan(m);const prev={r:m.r,p:m.p};const T=+m.total||1;let p=m.p+pl.q,r=m.r;while(p>=T&&(m.inf||r<=m.rounds)){p-=T;r++}
+  if(on&&m.simple){S.done[TODAY][id]={prev:null,amt:plan(m).q,simple:1};celebrate()}else if(on){const pl=plan(m);const prev={r:m.r,p:m.p};const T=+m.total||1;let p=m.p+pl.q,r=m.r;while(p>=T&&(m.inf||r<=m.rounds)){p-=T;r++}
     if(!m.inf&&r>m.rounds){r=m.rounds;p=T}
     m.r=r;m.p=p;S.done[TODAY][id]={prev,amt:pl.q};celebrate()}
-  else{const d=S.done[TODAY][id];if(d){m.r=d.prev.r;m.p=d.prev.p;delete S.done[TODAY][id]}}
+  else{const d=S.done[TODAY][id];if(d){if(d.prev){m.r=d.prev.r;m.p=d.prev.p}delete S.done[TODAY][id]}}
   save();render()}
 function adjust(id,d){S.adj[TODAY]=S.adj[TODAY]||{};const m=S.mats.find(x=>x.id===id);const pl=plan(m);const cur=S.adj[TODAY][id]||0;if(pl.q+d<0)return;S.adj[TODAY][id]=cur+d;save();render()}
 function setEnv(v){S.env=v;save();render()}
@@ -126,17 +147,17 @@ function toggleSkip(d){if(S.skips[d])delete S.skips[d];else S.skips[d]=1;save();
 function startFirst(){S.lite=true;save();window.open('https://www.youtube.com/','_blank');render()}
 
 /* ---- views ---- */
-function visibleMats(){return S.mats.filter(m=>m.place==='どっちでもOK'||m.place===(S.env==='out'?'屋外':'家'))}
+function visibleMats(){return S.mats.filter(m=>(m.place==='どっちでもOK'||m.place===(S.env==='out'?'屋外':'家'))&&(isDue(m,TODAY)||(S.done[TODAY]||{})[m.id]))}
 function taskHTML(m,showAdj=true){
   const pl=plan(m),d=((S.done[TODAY]||{})[m.id]),dn=!!d;
   return`<div class="card task ${dn?'done':''}"><input type="checkbox" aria-label="完了" ${dn?'checked':''} ${pl.fin&&!dn?'disabled':''} onchange="toggle('${m.id}',this.checked)">
   <div class="grow"><div class="nm">${esc(m.name)} <span class="badge b-${m.type}">${m.type}</span></div>
-  <div>${dn?`第${pl.st.r}周 ${pl.st.p+1}〜 を${d.amt}${esc(m.unit||'')}完了`:rangeText(m,pl)}</div>
+  <div>${dn?(pl.simple?`${d.amt}${esc(m.unit||'')}完了`:`第${pl.st.r}周 ${pl.st.p+1}〜 を${d.amt}${esc(m.unit||'')}完了`):rangeText(m,pl)}</div>
   <div class="mu">約${m.min||'?'}分／回 ・ ${infoText(m,pl)}</div>
   ${showAdj&&!dn&&!pl.fin?`<div class="row" style="margin-top:4px"><span class="mu">ノルマ調整</span><button class="sm" onclick="adjust('${m.id}',-1)" aria-label="減らす">−</button><b>${pl.q}</b><button class="sm" onclick="adjust('${m.id}',1)" aria-label="増やす">＋</button>${pl.adj?`<span class="mu">(基準${pl.base}${pl.adj>0?'+':''}${pl.adj})</span>`:''}</div>`:''}</div></div>`}
 
 function viewToday(){
-  const all=visibleMats(),first=S.mats.filter(m=>m.first);
+  const all=visibleMats(),first=S.mats.filter(m=>m.first&&isDue(m,TODAY));
   let h=`<div class="seg" role="group"><button class="${S.env==='out'?'on':''}" onclick="setEnv('out')">屋外</button><button class="${S.env==='home'?'on':''}" onclick="setEnv('home')">家</button></div>`;
   if(S.skips[TODAY])h+=`<div class="card">今日はスキップ日です。ノルマは0で、他の日に再配分されています。</div>`;
   if(S.env==='home'){
@@ -147,18 +168,21 @@ function viewToday(){
       <div class="row" style="margin-top:8px"><label class="row"><input type="checkbox" ${S.lite?'checked':''} onchange="S.lite=this.checked;save();render()" style="width:20px"> 軽量モード（ファーストだけ表示。短時間でOK）</label></div>
       <div class="mu" style="margin-top:6px">スマホを見る前・寝る前に、これだけ先に。</div></div>`;
   }
+  h+=runHTML()+setsHTML();
   if(S.env==='home'&&S.lite){h+=`<div class="mu">軽量モード中：ファースト・タスクが終わるまで他は隠しています。</div>`}
   else{
     const list=all.filter(m=>filter==='全て'||m.type===filter);
     h+=`<h2>今日やること</h2><div class="row">${['全て','演習系','暗記系','作業系'].map(t=>`<button class="sm ${filter===t?'pri':''}" onclick="setFilter('${t}')">${t}</button>`).join('')}</div>`;
     h+=list.length?list.map(m=>taskHTML(m)).join(''):`<div class="card mu">この条件のタスクはありません。教材一覧で登録してください。</div>`;
-    const tot=all.reduce((a,m)=>{const pl=plan(m);const dn=(S.done[TODAY]||{})[m.id];return a+((dn||pl.q===0)?0:(+m.min||0))},0);
+    if(filter==='全て')h+=tempHTML();
+    const tot=tempList().filter(t=>!t.done).reduce((a,t)=>a+t.min,0)+all.reduce((a,m)=>{const pl=plan(m);const dn=(S.done[TODAY]||{})[m.id];return a+((dn||pl.q===0)?0:(+m.min||0))},0);
     h+=`<h2>ざっくり1日のスケジュール</h2><div class="card"><div class="row"><span>開始</span><input type="time" value="${schedStart}" style="width:120px" onchange="schedStart=this.value;render()"><span class="mu">未完了の合計 約${tot}分</span></div><div style="margin-top:8px">${sched(all)}</div></div>`;
   }
   h+=`<h2>今日のメモ</h2><textarea data-d="${TODAY}" oninput="memoSave(this)" placeholder="気づき・振り返り">${esc(S.memos[TODAY]||'')}</textarea>`;
   return h}
 function sched(all){let [hh,mm]=schedStart.split(':').map(Number);let t=hh*60+mm,out='';
   const f=n=>String(Math.floor(n/60)%24).padStart(2,'0')+':'+String(n%60).padStart(2,'0');
+  tempList().filter(x=>!x.done).forEach(x=>{out+=`<div>${f(t)}–${f(t+x.min)}　${esc(x.name)}</div>`;t+=x.min});
   S.mats.slice().sort((a,b)=>(b.first?1:0)-(a.first?1:0)).filter(m=>all.includes(m)||(m.first&&S.env==='home')).forEach(m=>{
     const pl=plan(m);if((S.done[TODAY]||{})[m.id]||pl.q===0)return;const d=+m.min||0;out+=`<div>${f(t)}–${f(t+d)}　${esc(m.name)}</div>`;t+=d});
   return out||'<span class="mu">予定なし</span>'}
@@ -194,17 +218,19 @@ function viewMats(){
   <label class="row"><input type="checkbox" id="f_inf" ${m.inf?'checked':''} style="width:20px">周回数の上限なし（何周でも続ける）</label>
   <label>1日の量（固定）<input type="number" id="f_daily" min="0" value="${m.daily||0}"></label>
   <div class="mu">0なら目標日から自動で逆算します。数値を入れると、目標日までの日数に関係なくその量で進めます。上限なしの場合は1日の量が必要です（0なら1）。</div>
+  <label class="row"><input type="checkbox" id="f_simple" ${m.simple?'checked':''} style="width:20px">一定量モード（周回・現在地なし。毎回「1日の量」を「所要時間」でやるだけ）</label>
+  <div class="row"><label class="grow">頻度<select id="f_freq">${[['daily','毎日'],['weekly','週1回'],['biweekly','隔週']].map(([v,t])=>`<option value="${v}" ${(m.freq||'daily')===v?'selected':''}>${t}</option>`).join('')}</select></label><label class="grow">起点の日<input type="date" id="f_start" value="${m.start||TODAY}"></label></div><div class="mu">週1回・隔週は、起点の日と同じ曜日にだけ表示されます。</div>
   <div class="row"><label class="grow">現在地：第<input type="number" id="f_r" min="1" value="${m.r}">周</label><label class="grow">終了済み<input type="number" id="f_p" min="0" value="${m.p}"></label></div>
   <label>完了の目標日<select id="f_exam"><option value="">優先の受験日</option>${S.exams.map(e=>`<option value="${e.id}" ${m.exam===e.id?'selected':''}>${esc(e.name)} ${e.goal||e.date}</option>`).join('')}${(S.goals||[]).map(g=>`<option value="g:${g.id}" ${m.exam==='g:'+g.id?'selected':''}>${esc(g.name)} ${g.date}</option>`).join('')}</select></label>
   <label class="row"><input type="checkbox" id="f_first" ${m.first?'checked':''} style="width:20px">帰宅後ファースト・タスクにする（暗記系）</label>
   <div class="row" style="margin-top:8px"><button class="pri" onclick="saveMat('${m.id}',${m._new?1:0})">保存</button><button onclick="editM=null;render()">キャンセル</button></div></div>`}
   else h+=`<button class="pri" onclick="editM='new';render()">＋ 教材・タスクを登録</button>`;
-  h+=S.mats.map(x=>{const pl=plan(x);return`<div class="card"><div class="nm">${esc(x.name)} <span class="badge b-${x.type}">${x.type}</span> <span class="badge">${x.place}</span>${x.first?' <span class="badge">帰宅後ファースト</span>':''}</div>
-  <div>現在地：第${x.r}周 ${x.p}/${x.total}${esc(x.unit)}（${x.inf?'周回数上限なし':'全'+x.rounds+'周'}）</div>
-  <div class="mu">${x.inf?'':'目標 '+(targetOf(x)||'未設定')+' ・ 稼働日'+pl.days+'日 ・ '}次から1日 ${pl.base}${esc(x.unit)}${pl.fx?'（固定）':''}（${x.min}分）</div>
-  <div class="row" style="margin-top:6px"><button class="sm" onclick="editM='${x.id}';render()">編集</button><button class="sm del" onclick="delMat('${x.id}')">削除</button></div></div>`}).join('');
-  return h}
-function saveMat(id,isNew){const g=i=>$('#'+i);const o={id,name:g('f_name').value.trim()||'無題',type:g('f_type').value,place:g('f_place').value,total:Math.max(1,+g('f_total').value||1),unit:g('f_unit').value,rounds:Math.max(1,+g('f_rounds').value||1),inf:g('f_inf').checked,daily:Math.max(0,+g('f_daily').value||0),min:+g('f_min').value||0,r:Math.max(1,+g('f_r').value||1),p:Math.max(0,+g('f_p').value||0),exam:g('f_exam').value,first:g('f_first').checked};
+  h+=S.mats.map((x,ix)=>{const pl=plan(x);return`<div class="card"><div class="nm"><span class="badge">優先${ix+1}</span> ${esc(x.name)} <span class="badge b-${x.type}">${x.type}</span> <span class="badge">${x.place}</span>${x.first?' <span class="badge">帰宅後ファースト</span>':''}</div>
+  <div>${x.simple?'一定量モード':`現在地：第${x.r}周 ${x.p}/${x.total}${esc(x.unit)}（${x.inf?'周回数上限なし':'全'+x.rounds+'周'}）`}${freqText(x)}</div>
+  <div class="mu">${(x.inf||x.simple)?'':'目標 '+(targetOf(x)||'未設定')+' ・ 稼働日'+pl.days+'日 ・ '}次から1日 ${pl.base}${esc(x.unit)}${pl.fx?'（固定）':''}（${x.min}分）</div>
+  <div class="row" style="margin-top:6px"><button class="sm" onclick="moveMat('${x.id}',-1)">上へ</button><button class="sm" onclick="moveMat('${x.id}',1)">下へ</button><button class="sm" onclick="editM='${x.id}';render()">編集</button><button class="sm del" onclick="delMat('${x.id}')">削除</button></div></div>`}).join('');
+  return h+setsEditor()}
+function saveMat(id,isNew){const g=i=>$('#'+i);const o={id,name:g('f_name').value.trim()||'無題',type:g('f_type').value,place:g('f_place').value,total:Math.max(1,+g('f_total').value||1),unit:g('f_unit').value,rounds:Math.max(1,+g('f_rounds').value||1),inf:g('f_inf').checked,simple:g('f_simple').checked,freq:g('f_freq').value,start:g('f_start').value||TODAY,daily:Math.max(0,+g('f_daily').value||0),min:+g('f_min').value||0,r:Math.max(1,+g('f_r').value||1),p:Math.max(0,+g('f_p').value||0),exam:g('f_exam').value,first:g('f_first').checked};
   if(isNew)S.mats.push(o);else Object.assign(S.mats.find(x=>x.id===id),o);editM=null;save();render()}
 function delMat(id){if(confirm('削除しますか？')){S.mats=S.mats.filter(x=>x.id!==id);save();render()}}
 
@@ -246,7 +272,7 @@ function viewMore(){
   h+=`<h2>やる気が出ない時にやること</h2><div class="card">${S.lows.map((l,i)=>`<div class="row"><span class="grow">・${esc(l)}</span><button class="sm del" onclick="S.lows.splice(${i},1);save();render()">×</button></div>`).join('')}
   <div class="row" style="margin-top:6px"><input type="text" id="low_in" class="grow" placeholder="低ハードルな行動を追加" style="flex:1"><button onclick="addLow()">追加</button></div>
   <button style="margin-top:8px" onclick="pickLow()">どれか1つ選んで</button></div>`;
-  h+=`<h2>お祝い演出</h2><div class="card"><div class="row"><select id="c_lvl" onchange="S.cel.lvl=+this.value;save()">${[['0','なし'],['1','ひかえめ'],['2','にぎやか']].map(([v,t])=>`<option value="${v}" ${+S.cel.lvl===+v?'selected':''}>${t}</option>`).join('')}</select><input type="text" value="${esc(S.cel.msg)}" onchange="S.cel.msg=this.value;save()" style="flex:1"><button onclick="celebrate()">試す</button></div></div>`;
+  h+=`<h2>お祝い演出</h2><div class="card"><div class="row"><select id="c_lvl" onchange="S.cel.lvl=+this.value;save()">${[['0','なし'],['1','ひかえめ'],['2','にぎやか（大）']].map(([v,t])=>`<option value="${v}" ${+S.cel.lvl===+v?'selected':''}>${t}</option>`).join('')}</select><button onclick="celebrate()">試す</button></div><div class="mu" style="margin-top:8px">コメントのストック（完了時にランダムで表示）</div>${S.cel.msgs.map((t,i)=>`<div class="row"><span class="grow">・${esc(t)}</span><button class="sm del" onclick="S.cel.msgs.splice(${i},1);save();render()">×</button></div>`).join('')}<div class="row" style="margin-top:6px"><input type="text" id="cm_in" placeholder="コメントを追加" style="flex:1"><button onclick="addCm()">追加</button></div></div>`;
   h+=`<h2>メモ一覧</h2>${Object.keys(S.memos).filter(k=>S.memos[k]).sort().reverse().map(k=>`<div class="card"><div class="mu">${k}</div>${esc(S.memos[k]).replace(/\n/g,'<br>')}</div>`).join('')||'<div class="mu">メモはまだありません。</div>'}`;
   return h}
 function saveExam(id,isNew){const o={id,name:$('#e_name').value.trim()||'無題',date:$('#e_date').value,goal:$('#e_goal').value};if(isNew){o.pri=!S.exams.length;S.exams.push(o)}else Object.assign(S.exams.find(x=>x.id===id),o);editE=null;save();render()}
@@ -258,6 +284,32 @@ function delExam(id){if(confirm('削除しますか？')){S.exams=S.exams.filter
 function addLow(){const v=$('#low_in').value.trim();if(v){S.lows.push(v);save();render()}}
 function pickLow(){if(S.lows.length)toast(S.lows[Math.floor(Math.random()*S.lows.length)])}
 
+/* ---- temps / sets / order ---- */
+function tempList(){return S.temps.map((t,i)=>({...t,i})).filter(t=>!t.done||t.done===TODAY).sort((a,b)=>a.pri-b.pri||a.i-b.i)}
+function tempHTML(){return`<h2>一時タスク</h2>`+tempList().map(t=>`<div class="card task ${t.done?'done':''}"><input type="checkbox" aria-label="完了" ${t.done?'checked':''} onchange="tempToggle('${t.id}',this.checked)"><div class="grow"><div class="nm">${esc(t.name)} <span class="badge">優先${['','高','中','低'][t.pri]}</span></div><div class="mu">約${t.min}分</div></div><button class="sm del" onclick="tempDel('${t.id}')">削除</button></div>`).join('')+`<div class="card"><div class="row"><input type="text" id="t_name" placeholder="名前" style="flex:1;min-width:0"><input type="number" id="t_min" min="0" placeholder="分" style="width:68px"><select id="t_pri" style="width:auto"><option value="1">高</option><option value="2" selected>中</option><option value="3">低</option></select><button onclick="tempAdd()">追加</button></div></div>`}
+function tempAdd(){const n=$('#t_name').value.trim();if(!n)return toast('名前を入れてください');S.temps.push({id:uid(),name:n,min:+$('#t_min').value||0,pri:+$('#t_pri').value,done:''});save();render()}
+function tempToggle(id,on){const t=S.temps.find(x=>x.id===id);t.done=on?TODAY:'';if(on)celebrate();save();render()}
+function tempDel(id){S.temps=S.temps.filter(x=>x.id!==id);save();render()}
+function moveMat(id,d){const i=S.mats.findIndex(x=>x.id===id),j=i+d;if(j<0||j>=S.mats.length)return;[S.mats[i],S.mats[j]]=[S.mats[j],S.mats[i]];save();render()}
+function setMats(s){return s.ids.map(id=>S.mats.find(m=>m.id===id)).filter(Boolean)}
+const undone=m=>isDue(m,TODAY)&&!((S.done[TODAY]||{})[m.id]);
+function setsHTML(){if(!S.sets.length)return'';const n=new Date(),nm=n.getHours()*60+n.getMinutes();
+  return`<h2>暗記セット</h2>`+S.sets.slice().sort((a,b)=>a.time.localeCompare(b.time)).map(s=>{const ms=setMats(s).filter(undone),mins=ms.reduce((a,m)=>a+(+m.min||0),0),[h,mi]=s.time.split(':').map(Number),due=ms.length&&nm>=h*60+mi;
+  return`<div class="card ${due?'first':''}"><div class="nm">${s.time}　${esc(s.name)}</div>${due?'<div><b>開始時刻です</b></div>':''}<div class="mu">${ms.length?ms.map(m=>esc(m.name)).join('、')+`（約${mins}分）`:'今日の分は完了'}</div>${ms.length?`<button class="pri" style="margin-top:6px" onclick="runStart('${s.id}')">このセットをスタート</button>`:''}</div>`}).join('')}
+let run=null,tick=null,editS=null;
+function fmt(l){return String(Math.floor(l/60)).padStart(2,'0')+':'+String(l%60).padStart(2,'0')}
+function runStart(sid){const q=setMats(S.sets.find(x=>x.id===sid)).filter(undone);if(!q.length)return;run={ids:q.map(m=>m.id),i:0,end:Date.now()+(+q[0].min||1)*60000};clearInterval(tick);tick=setInterval(()=>{const e=$('#runt');if(!e||!run)return;const l=Math.max(0,Math.ceil((run.end-Date.now())/1000));e.textContent=fmt(l);if(l===0&&!run.warned){run.warned=1;toast('時間です')}},1000);render()}
+function runNext(done){if(done)toggle(run.ids[run.i],true);run.i++;if(run.i>=run.ids.length){run=null;clearInterval(tick);toast('セット完了');render();return}const m=S.mats.find(x=>x.id===run.ids[run.i]);run.end=Date.now()+(+m.min||1)*60000;run.warned=0;render()}
+function runStop(){run=null;clearInterval(tick);render()}
+function runHTML(){if(!run)return'';const m=S.mats.find(x=>x.id===run.ids[run.i]);if(!m){run=null;return''}const l=Math.max(0,Math.ceil((run.end-Date.now())/1000));
+  return`<div class="card first"><div class="mu">セット実行中 ${run.i+1}/${run.ids.length}</div><div class="nm" style="font-size:18px">${esc(m.name)}</div><div>${rangeText(m,plan(m))}</div><div class="mc" style="font-size:40px" id="runt">${fmt(l)}</div><div class="row"><button class="pri grow" onclick="runNext(true)">完了して次へ</button><button onclick="runNext(false)">スキップ</button><button onclick="runStop()">中止</button></div></div>`}
+function setsEditor(){const s=editS==='new'?{id:uid(),name:'',time:'19:00',ids:[],_new:1}:S.sets.find(x=>x.id===editS);
+  let h=`<h2>暗記セット</h2><div class="mu">いくつかの教材をまとめ、開始時刻を決めておけます。今日やること画面からスタートできます。</div>`;
+  if(s)h+=`<div class="card"><label>セット名<input type="text" id="s_name" value="${esc(s.name)}"></label><label>開始時刻<input type="time" id="s_time" value="${s.time}"></label><div class="mu" style="margin-top:6px">含める教材（優先順位の順に実行）</div>${S.mats.map(m=>`<label class="row"><input type="checkbox" class="s_ck" value="${m.id}" ${s.ids.includes(m.id)?'checked':''} style="width:20px">${esc(m.name)}</label>`).join('')}<div class="row" style="margin-top:8px"><button class="pri" onclick="saveSet('${s.id}',${s._new?1:0})">保存</button><button onclick="editS=null;render()">キャンセル</button></div></div>`;
+  else h+=`<button onclick="editS='new';render()">＋ セットを作る</button>`;
+  return h+S.sets.map(x=>`<div class="card"><b>${x.time}　${esc(x.name)}</b><div class="mu">${setMats(x).map(m=>esc(m.name)).join('、')||'教材なし'}</div><div class="row" style="margin-top:6px"><button class="sm" onclick="editS='${x.id}';render()">編集</button><button class="sm del" onclick="delSet('${x.id}')">削除</button></div></div>`).join('')}
+function saveSet(id,isNew){const o={id,name:$('#s_name').value.trim()||'セット',time:$('#s_time').value||'19:00',ids:[...document.querySelectorAll('.s_ck:checked')].map(e=>e.value)};if(isNew)S.sets.push(o);else Object.assign(S.sets.find(x=>x.id===id),o);editS=null;save();render()}
+function delSet(id){if(confirm('削除しますか？')){S.sets=S.sets.filter(x=>x.id!==id);save();render()}}
 /* ---- render ---- */
 function render(){
   const a=document.activeElement;if(a&&/INPUT|TEXTAREA|SELECT/.test(a.tagName)&&a.type!=='checkbox'&&a.type!=='file'&&tab!==0)return renderNow();
